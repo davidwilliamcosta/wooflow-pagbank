@@ -190,6 +190,10 @@ class WC_Pagbank_Provider {
 				);
 			}
 		}
+		// Trocar o ambiente com pedido aguardando pagamento: o painel pede confirmação.
+		if ( 'environment' === $key ) {
+			$field['confirm_change'] = true;
+		}
 		return $field;
 	}
 
@@ -270,8 +274,14 @@ class WC_Pagbank_Provider {
 					$post[ $prefix . $key ] = '1';
 				}
 			} elseif ( 'password' === $type ) {
-				$new                    = $sent && is_scalar( $value ) ? trim( (string) $value ) : '';
-				$post[ $prefix . $key ] = wp_slash( '' !== $new ? $new : (string) $saved );
+				// `null` enviado = remover a credencial (o painel só manda com a permissão do Desenvolvedor);
+				// em branco = manter a salva.
+				$new = $sent && is_scalar( $value ) ? trim( (string) $value ) : '';
+				if ( $sent && null === $value ) {
+					$post[ $prefix . $key ] = '';
+				} else {
+					$post[ $prefix . $key ] = wp_slash( '' !== $new ? $new : (string) $saved );
+				}
 			} elseif ( in_array( $type, array( 'webhook_url', 'diagnostics_button' ), true ) ) {
 				continue; // Campo de exibição: nada a gravar.
 			} else {
