@@ -42,6 +42,7 @@ class WC_Pagbank_Provider {
 			'methods'  => self::methods(),
 			'read'     => array( self::class, 'read' ),
 			'save'     => array( self::class, 'save' ),
+			'health'   => array( self::class, 'health' ),
 			'actions'  => array(
 				'diagnostics' => array(
 					'label' => __( 'Executar diagnóstico', 'wooflow-pagbank' ),
@@ -303,6 +304,39 @@ class WC_Pagbank_Provider {
 			return array( '_' => wp_strip_all_tags( implode( ' ', $errors ) ) );
 		}
 		return true;
+	}
+
+	/**
+	 * Estado do método para o painel (e para a Segurança e Saúde): token vazio ou
+	 * ambiente Sandbox. O ambiente é sempre o do Cartão; Pix e boleto usam o
+	 * token do Cartão quando o deles está vazio. Nunca devolve valor de chave.
+	 *
+	 * @return array{test_mode?:bool,missing_credentials?:bool,message?:string}
+	 */
+	public static function health( string $gateway_id ): array {
+		$main  = get_option( 'woocommerce_dw_pagbank_settings', array() );
+		$main  = is_array( $main ) ? $main : array();
+		$token = trim( (string) ( $main['token'] ?? '' ) );
+
+		if ( 'dw_pagbank' !== $gateway_id ) {
+			$own   = get_option( 'woocommerce_' . $gateway_id . '_settings', array() );
+			$own   = is_array( $own ) ? trim( (string) ( $own['token'] ?? '' ) ) : '';
+			$token = '' !== $own ? $own : $token;
+		}
+
+		if ( '' === $token ) {
+			return array(
+				'missing_credentials' => true,
+				'message'             => __( 'PagBank: token vazio.', 'wooflow-pagbank' ),
+			);
+		}
+		if ( 'production' !== ( $main['environment'] ?? '' ) ) {
+			return array(
+				'test_mode' => true,
+				'message'   => __( 'PagBank: ambiente Sandbox.', 'wooflow-pagbank' ),
+			);
+		}
+		return array();
 	}
 
 	/** @return array{status:string,checks:array<int,array<string,string>>} */
