@@ -34,6 +34,7 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		$this->min_installment_amount     = max( 0, (float) $this->get_option( 'min_installment_amount', 5 ) );
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
+		add_filter( 'woocommerce_settings_api_sanitized_fields_' . $this->id, array( $this, 'apply_save_defaults' ) );
 	}
 
 	public function init_form_fields(): void {
@@ -134,28 +135,27 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		);
 	}
 
-	public function process_admin_options(): bool {
-		$saved = parent::process_admin_options();
-		$key   = $this->get_option_key();
-		$settings = get_option( $key, array() );
+	/**
+	 * Token do webhook e ambiente válidos entram no mesmo save do WooCommerce, pelo
+	 * filtro dos campos já sanitizados. Antes o plugin chamava `update_option()` de
+	 * novo depois do `parent::process_admin_options()`: duas gravações por save
+	 * (dois eventos no registro de atividades, e um save de fora da tela clássica
+	 * deixaria de aplicar o padrão se o override não fosse chamado).
+	 *
+	 * @param mixed $settings Campos sanitizados, na forma que o WooCommerce grava.
+	 * @return mixed
+	 */
+	public function apply_save_defaults( $settings ) {
 		if ( ! is_array( $settings ) ) {
-			return $saved;
+			return $settings;
 		}
-
-		$changed = false;
 		if ( '' === trim( (string) ( $settings['webhook_token'] ?? '' ) ) ) {
 			$settings['webhook_token'] = wp_generate_password( 32, false, false );
-			$changed                   = true;
 		}
 		if ( ! in_array( $settings['environment'] ?? '', array( 'sandbox', 'production' ), true ) ) {
 			$settings['environment'] = 'sandbox';
-			$changed                 = true;
 		}
-		if ( $changed ) {
-			update_option( $key, $settings );
-		}
-
-		return $saved;
+		return $settings;
 	}
 
 	public function generate_webhook_url_html( $key, $data ): string {
@@ -282,61 +282,121 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		);
 	}
 
+	/**
+	 * Itens do diagnóstico. A tela clássica junta `rótulo: detalhe` numa linha; o
+	 * painel do WooFlow (contrato `wfa_payment_providers`) mostra um item por
+	 * linha com o status. Não grava nada e nunca devolve o token inteiro.
+	 *
+	 * @return array<int,array{id:string,label:string,status:string,detail:string}>
+	 */
+	public static function diagnostics(): array {
+		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
+		$settings = is_array( $settings ) ? $settings : array();
+		$token    = trim( (string) ( $settings['token'] ?? '' ) );
+		$ping     = WC_Pagbank_API::account()->ping();
+		$checks   = array();
+
+		$production = 'production' === WC_Pagbank_API::environment();
+		$checks[]   = array(
+			'id'     => 'environment',
+			'label'  => __( 'Ambiente', 'wooflow-pagbank' ),
+			'status' => $production ? 'ok' : 'warn',
+			'detail' => $production ? __( 'produção.', 'wooflow-pagbank' ) : __( 'sandbox (pagamentos de teste).', 'wooflow-pagbank' ),
+		);
+
+		$checks[] = '' === $token
+			? array(
+				'id'     => 'token',
+				'label'  => __( 'Token', 'wooflow-pagbank' ),
+				'status' => 'error',
+				'detail' => __( 'ausente.', 'wooflow-pagbank' ),
+			)
+			: array(
+				'id'     => 'token',
+				'label'  => __( 'Token', 'wooflow-pagbank' ),
+				'status' => 'ok',
+				/* translators: %s: last 4 characters of the token. */
+				'detail' => sprintf( __( 'presente, termina em %s.', 'wooflow-pagbank' ), substr( $token, -4 ) ),
+			);
+
+		$http = (int) $ping['http_code'];
+		if ( 404 === $http || 200 === $http ) {
+			$api = array( 'ok', __( 'o token foi aceito.', 'wooflow-pagbank' ) );
+		} elseif ( in_array( $http, array( 401, 403 ), true ) ) {
+			$api = array( 'error', __( 'o token foi recusado. Confira o ambiente e o valor colado.', 'wooflow-pagbank' ) );
+		} else {
+			/* translators: 1: HTTP status, 2: error message. */
+			$api = array( 'error', trim( sprintf( __( 'sem resposta útil (HTTP %1$d). %2$s', 'wooflow-pagbank' ), $http, (string) $ping['error'] ) ) );
+		}
+		$checks[] = array(
+			'id'     => 'api',
+			'label'  => __( 'API', 'wooflow-pagbank' ),
+			'status' => $api[0],
+			'detail' => $api[1],
+		);
+
+		$has_key  = '' !== trim( (string) ( $settings['public_key'] ?? '' ) );
+		$checks[] = array(
+			'id'     => 'public_key',
+			'label'  => __( 'Chave pública do cartão', 'wooflow-pagbank' ),
+			'status' => $has_key ? 'ok' : 'error',
+			'detail' => $has_key ? __( 'configurada.', 'wooflow-pagbank' ) : __( 'ausente.', 'wooflow-pagbank' ),
+		);
+
+		$openssl  = function_exists( 'openssl_verify' );
+		$checks[] = array(
+			'id'     => 'openssl',
+			'label'  => 'OpenSSL',
+			'status' => $openssl ? 'ok' : 'error',
+			'detail' => $openssl ? __( 'disponível para validar o webhook.', 'wooflow-pagbank' ) : __( 'ausente. Os webhooks serão recusados.', 'wooflow-pagbank' ),
+		);
+
+		$webhook = WC_Pagbank_API::webhook_token();
+		if ( '' === $webhook ) {
+			$hook = array( 'warn', __( 'salve as configurações para gerar o token da URL.', 'wooflow-pagbank' ) );
+		} elseif ( str_starts_with( home_url( '/' ), 'https://' ) ) {
+			$hook = array( 'ok', __( 'a URL HTTPS será enviada em cada pedido.', 'wooflow-pagbank' ) );
+		} else {
+			$hook = array( 'warn', __( 'o site não está em HTTPS, então a URL não será enviada ao PagBank. Cartão ainda conclui na hora; PIX depende da consulta na página de obrigado.', 'wooflow-pagbank' ) );
+		}
+		$checks[] = array(
+			'id'     => 'webhook',
+			'label'  => 'Webhook',
+			'status' => $hook[0],
+			'detail' => $hook[1],
+		);
+
+		return $checks;
+	}
+
 	public static function ajax_run_diagnostics(): void {
 		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wooflow_pagbank_admin', 'nonce', false ) ) {
 			wp_send_json_error( array( 'message' => 'forbidden' ), 403 );
 		}
 
-		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
-		$settings = is_array( $settings ) ? $settings : array();
-		$token    = trim( (string) ( $settings['token'] ?? '' ) );
-		$api      = WC_Pagbank_API::account();
-		$ping     = $api->ping();
-		$lines    = array();
-
-		$lines[] = 'production' === WC_Pagbank_API::environment()
-			? __( 'Ambiente: produção.', 'wooflow-pagbank' )
-			: __( 'Ambiente: sandbox.', 'wooflow-pagbank' );
-
-		if ( '' === $token ) {
-			$lines[] = __( 'Token: ausente.', 'wooflow-pagbank' );
-		} else {
-			$lines[] = sprintf( __( 'Token: presente, termina em %s.', 'wooflow-pagbank' ), substr( $token, -4 ) );
+		$lines = array();
+		foreach ( self::diagnostics() as $check ) {
+			$lines[] = $check['label'] . ': ' . $check['detail'];
 		}
-
-		if ( 404 === $ping['http_code'] || 200 === $ping['http_code'] ) {
-			$lines[] = __( 'API: o token foi aceito.', 'wooflow-pagbank' );
-		} elseif ( in_array( $ping['http_code'], array( 401, 403 ), true ) ) {
-			$lines[] = __( 'API: o token foi recusado. Confira o ambiente e o valor colado.', 'wooflow-pagbank' );
-		} else {
-			$lines[] = sprintf( __( 'API: sem resposta útil (HTTP %1$d). %2$s', 'wooflow-pagbank' ), (int) $ping['http_code'], (string) $ping['error'] );
-		}
-
-		$lines[] = '' !== trim( (string) ( $settings['public_key'] ?? '' ) )
-			? __( 'Chave pública do cartão: configurada.', 'wooflow-pagbank' )
-			: __( 'Chave pública do cartão: ausente.', 'wooflow-pagbank' );
-
-		$lines[] = function_exists( 'openssl_verify' )
-			? __( 'OpenSSL: disponível para validar o webhook.', 'wooflow-pagbank' )
-			: __( 'OpenSSL: ausente. Os webhooks serão recusados.', 'wooflow-pagbank' );
-
-		$webhook = WC_Pagbank_API::webhook_token();
-		if ( '' === $webhook ) {
-			$lines[] = __( 'Webhook: salve as configurações para gerar o token da URL.', 'wooflow-pagbank' );
-		} else {
-			$url     = add_query_arg(
-				array(
-					'wc-api' => 'dw_pagbank_webhook',
-					'token'  => $webhook,
-				),
-				home_url( '/' )
-			);
-			$lines[] = str_starts_with( $url, 'https://' )
-				? __( 'Webhook: a URL HTTPS será enviada em cada pedido.', 'wooflow-pagbank' )
-				: __( 'Webhook: o site não está em HTTPS, então a URL não será enviada ao PagBank. Cartão ainda conclui na hora; PIX depende da consulta na página de obrigado.', 'wooflow-pagbank' );
-		}
-
 		wp_send_json_success( array( 'lines' => $lines ) );
+	}
+
+	/**
+	 * Pede uma chave pública nova ao PagBank e grava em `public_key` (uma
+	 * gravação da option do cartão).
+	 *
+	 * @throws Exception Quando o PagBank recusa (token ou ambiente errados).
+	 */
+	public static function generate_public_key(): string {
+		$key = WC_Pagbank_API::account()->create_card_public_key();
+
+		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
+		if ( ! is_array( $settings ) ) {
+			$settings = array();
+		}
+		$settings['public_key'] = $key;
+		update_option( 'woocommerce_dw_pagbank_settings', $settings );
+		return $key;
 	}
 
 	public static function ajax_create_public_key(): void {
@@ -345,7 +405,7 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		}
 
 		try {
-			$key = WC_Pagbank_API::account()->create_card_public_key();
+			$key = self::generate_public_key();
 		} catch ( Exception $e ) {
 			WC_Pagbank_Logger::log( 'gerar chave pública: ' . $e->getMessage(), 'error' );
 			wp_send_json_error(
@@ -353,13 +413,6 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 				400
 			);
 		}
-
-		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
-		if ( ! is_array( $settings ) ) {
-			$settings = array();
-		}
-		$settings['public_key'] = $key;
-		update_option( 'woocommerce_dw_pagbank_settings', $settings );
 
 		wp_send_json_success(
 			array(

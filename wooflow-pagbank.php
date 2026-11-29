@@ -3,7 +3,7 @@
  * Plugin Name:       WooFlow PagBank for WooCommerce
  * Plugin URI:        https://github.com/davidwilliamcosta/wooflow-pagbank
  * Description:       Cartão, PIX e boleto no WooCommerce pela API de pedidos do PagBank. O cartão é criptografado no navegador.
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 6.4
  * Requires PHP:      8.1
  * Author:            David William da Costa
@@ -16,7 +16,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'WOOFLOW_PAGBANK_VERSION', '1.0.0' );
+define( 'WOOFLOW_PAGBANK_VERSION', '1.1.0' );
 define( 'WOOFLOW_PAGBANK_FILE', __FILE__ );
 define( 'WOOFLOW_PAGBANK_PATH', plugin_dir_path( __FILE__ ) );
 define( 'WOOFLOW_PAGBANK_URL', plugin_dir_url( __FILE__ ) );
@@ -86,6 +86,8 @@ function wooflow_pagbank_init(): void {
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-gateway.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-gateway-pix.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-gateway-boleto.php';
+	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-provider.php';
+	WC_Pagbank_Provider::register();
 
 	WC_Pagbank_Pix_Expiry::init();
 	WC_Pagbank_Order_Instructions::init();
