@@ -9,11 +9,23 @@ O número do cartão é criptografado no navegador com `PagSeguro.encryptCard()`
 - WordPress 6.4+
 - WooCommerce 8+
 - PHP 8.1+ com OpenSSL
-- Conta PagBank com token de integração e, para PIX, uma chave PIX ativa
+- Conta PagBank e, para PIX, uma chave PIX ativa
+- Para conectar a conta pelo painel: WooFlow Admin 0.75.0+
+
+## Conectar a conta PagBank
+
+É o caminho recomendado: o lojista não precisa gerar nem colar token.
+
+1. No WooFlow, abra **Pagamentos → PagBank — Cartão de crédito**. Fora do WooFlow, use **WooCommerce → Configurações → Pagamentos**.
+2. Deixe o ambiente salvo em **Produção**.
+3. Em **Conta PagBank**, clique em **Conectar conta PagBank**, entre na conta e autorize o WooFlow. O link de autorização vale por 15 minutos.
+4. Na volta, a situação mostra a conta conectada e a chave pública do cartão já vem gerada.
+
+Com a conta conectada, cartão, PIX e boleto usam esse acesso e os campos Token são ignorados. O acesso é renovado sozinho. **Reconectar** serve para quando a renovação falhou ou para trocar de conta. **Desconectar** apaga o acesso desta loja e volta a usar o token colado, sem revogar a autorização no PagBank.
 
 ## Token de produção
 
-O token da loja é o de produção, gerado na conta PagBank do lojista. O token do [Portal do Desenvolvedor](https://portaldev.pagbank.com.br/tokens) serve só para teste e não autentica em produção. A referência do PagBank está em [Token de autenticação](https://developer.pagbank.com.br/docs/token-de-autenticacao).
+Sem conexão, a loja usa um token colado. O token da loja é o de produção, gerado na conta PagBank do lojista. O token do [Portal do Desenvolvedor](https://portaldev.pagbank.com.br/tokens) serve só para teste e não autentica em produção. A referência do PagBank está em [Token de autenticação](https://developer.pagbank.com.br/docs/token-de-autenticacao).
 
 1. Acesse a conta no computador, em [minhaconta.pagbank.com.br](https://minhaconta.pagbank.com.br/).
 2. No menu lateral, abra **Vendas → Plataformas e Checkout → Integrações**.
@@ -27,8 +39,8 @@ Gerar um token novo invalida o anterior. Quem ainda usa o token antigo deixa de 
 1. Ative o plugin.
 2. Em **WooCommerce → Configurações → Pagamentos**, abra **PagBank — Cartão de crédito**.
 3. Escolha sandbox ou produção. O ambiente vale também para PIX e boleto.
-4. Cole o token de produção. O ambiente do plugin fica em **Produção**.
-5. Gere a chave pública no botão da própria tela. Ela precisa ser criada com esse token.
+4. Conecte a conta PagBank, como na seção acima, ou cole o token de produção.
+5. Se usou o token, gere a chave pública no botão da própria tela. Ela precisa ser criada com esse token.
 6. Salve. O plugin gera o token do webhook e mostra a URL.
 7. Ative os métodos que a loja vai oferecer.
 
