@@ -47,27 +47,36 @@ class WC_Pagbank_API {
 		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
 		$settings = is_array( $settings ) ? $settings : array();
 		return new self(
-			self::account_token(),
+			self::token_for( 'dw_pagbank' ),
 			(string) ( $settings['environment'] ?? 'sandbox' ),
 			(string) ( $settings['soft_descriptor'] ?? '' )
 		);
 	}
 
 	public static function for_order( WC_Order $order ): self {
-		$settings = get_option( 'woocommerce_' . $order->get_payment_method() . '_settings', array() );
-		$token    = is_array( $settings ) ? trim( (string) ( $settings['token'] ?? '' ) ) : '';
-		if ( '' === $token ) {
-			$token = self::account_token();
-		}
-
 		$card = get_option( 'woocommerce_dw_pagbank_settings', array() );
 		$card = is_array( $card ) ? $card : array();
 
 		return new self(
-			$token,
+			self::token_for( $order->get_payment_method() ),
 			(string) ( $card['environment'] ?? 'sandbox' ),
 			(string) ( $card['soft_descriptor'] ?? '' )
 		);
+	}
+
+	/**
+	 * Conta conectada pelo PagBank Connect vale para os três métodos. Sem ela, o
+	 * token colado no próprio método, depois o de qualquer outro método.
+	 */
+	public static function token_for( string $gateway_id ): string {
+		$environment = self::environment();
+		if ( WC_Pagbank_Connect::connected( $environment ) ) {
+			return WC_Pagbank_Connect::access_token( $environment );
+		}
+
+		$settings = get_option( 'woocommerce_' . $gateway_id . '_settings', array() );
+		$token    = is_array( $settings ) ? trim( (string) ( $settings['token'] ?? '' ) ) : '';
+		return '' !== $token ? $token : self::account_token();
 	}
 
 	public static function account_token(): string {

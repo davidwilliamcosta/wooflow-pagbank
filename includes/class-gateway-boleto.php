@@ -45,7 +45,7 @@ class WC_Pagbank_Gateway_Boleto extends WC_Payment_Gateway {
 			'token'           => array(
 				'title'       => __( 'Token', 'wooflow-pagbank' ),
 				'type'        => 'password',
-				'description' => __( 'Opcional. Se vazio, usa o token do gateway de cartão.', 'wooflow-pagbank' ),
+				'description' => __( 'Opcional. Com a conta PagBank conectada (tela do cartão), este campo é ignorado. Sem conexão, se vazio, usa o token do gateway de cartão.', 'wooflow-pagbank' ),
 			),
 			'boleto_due_days' => array(
 				'title'             => __( 'Vencimento (dias)', 'wooflow-pagbank' ),
@@ -136,7 +136,6 @@ class WC_Pagbank_Gateway_Boleto extends WC_Payment_Gateway {
 	}
 
 	private function resolve_token(): string {
-		$own = trim( (string) $this->get_option( 'token' ) );
-		return '' !== $own ? $own : WC_Pagbank_API::account_token();
+		return WC_Pagbank_API::token_for( $this->id );
 	}
 }

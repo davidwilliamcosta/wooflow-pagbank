@@ -25,7 +25,7 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		$this->enabled                = $this->get_option( 'enabled' );
 		$this->title                  = $this->get_option( 'title', __( 'Cartão de crédito', 'wooflow-pagbank' ) );
 		$this->description            = $this->get_option( 'description' );
-		$this->token                  = (string) $this->get_option( 'token' );
+		$this->token                  = WC_Pagbank_API::token_for( $this->id );
 		$this->public_key             = trim( (string) $this->get_option( 'public_key' ) );
 		$this->environment            = 'production' === $this->get_option( 'environment' ) ? 'production' : 'sandbox';
 		$this->soft_descriptor        = WC_Pagbank_API::sanitize_soft_descriptor( (string) $this->get_option( 'soft_descriptor', '' ) );
@@ -55,6 +55,10 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 					'production' => __( 'Produção', 'wooflow-pagbank' ),
 				),
 			),
+			'connect'                 => array(
+				'title' => __( 'Conta PagBank', 'wooflow-pagbank' ),
+				'type'  => 'pagbank_connect',
+			),
 			'title'                   => array(
 				'title'   => __( 'Título', 'wooflow-pagbank' ),
 				'type'    => 'text',
@@ -68,7 +72,7 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 			'token'                   => array(
 				'title'       => __( 'Token', 'wooflow-pagbank' ),
 				'type'        => 'password',
-				'description' => __( 'Token de autenticação criado em PagBank → Integrações. Fica só no servidor. PIX e boleto usam este token quando o deles estiver vazio.', 'wooflow-pagbank' ),
+				'description' => __( 'Token de autenticação criado em PagBank → Integrações. Fica só no servidor. PIX e boleto usam este token quando o deles estiver vazio. Com a conta conectada, este campo é ignorado.', 'wooflow-pagbank' ),
 			),
 			'public_key'              => array(
 				'title'       => __( 'Chave pública do cartão', 'wooflow-pagbank' ),
@@ -184,6 +188,14 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 		return (string) ob_get_clean();
 	}
 
+	public function generate_pagbank_connect_html( $key, $data ): string {
+		return WC_Pagbank_Connect::render_field( is_array( $data ) ? $data : array() );
+	}
+
+	public function validate_pagbank_connect_field( $key, $value ): string {
+		return '';
+	}
+
 	public function generate_diagnostics_button_html( $key, $data ): string {
 		ob_start();
 		?>
@@ -292,7 +304,7 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 	public static function diagnostics(): array {
 		$settings = get_option( 'woocommerce_dw_pagbank_settings', array() );
 		$settings = is_array( $settings ) ? $settings : array();
-		$token    = trim( (string) ( $settings['token'] ?? '' ) );
+		$token    = WC_Pagbank_API::token_for( 'dw_pagbank' );
 		$ping     = WC_Pagbank_API::account()->ping();
 		$checks   = array();
 
@@ -304,20 +316,38 @@ class WC_Pagbank_Gateway extends WC_Payment_Gateway {
 			'detail' => $production ? __( 'produção.', 'wooflow-pagbank' ) : __( 'sandbox (pagamentos de teste).', 'wooflow-pagbank' ),
 		);
 
-		$checks[] = '' === $token
-			? array(
-				'id'     => 'token',
-				'label'  => __( 'Token', 'wooflow-pagbank' ),
-				'status' => 'error',
-				'detail' => __( 'ausente.', 'wooflow-pagbank' ),
-			)
-			: array(
-				'id'     => 'token',
-				'label'  => __( 'Token', 'wooflow-pagbank' ),
-				'status' => 'ok',
-				/* translators: %s: last 4 characters of the token. */
-				'detail' => sprintf( __( 'presente, termina em %s.', 'wooflow-pagbank' ), substr( $token, -4 ) ),
-			);
+		$connect = WC_Pagbank_Connect::data( WC_Pagbank_API::environment() );
+		if ( null !== $connect ) {
+			$checks[] = '' === $token
+				? array(
+					'id'     => 'token',
+					'label'  => __( 'Conta PagBank', 'wooflow-pagbank' ),
+					'status' => 'error',
+					'detail' => __( 'conectada, mas o acesso venceu. Conecte a conta de novo.', 'wooflow-pagbank' ),
+				)
+				: array(
+					'id'     => 'token',
+					'label'  => __( 'Conta PagBank', 'wooflow-pagbank' ),
+					'status' => 'ok',
+					/* translators: %s: PagBank account id */
+					'detail' => sprintf( __( 'conectada (%s).', 'wooflow-pagbank' ), (string) ( $connect['account_id'] ?? '' ) ),
+				);
+		} else {
+			$checks[] = '' === $token
+				? array(
+					'id'     => 'token',
+					'label'  => __( 'Token', 'wooflow-pagbank' ),
+					'status' => 'error',
+					'detail' => __( 'ausente.', 'wooflow-pagbank' ),
+				)
+				: array(
+					'id'     => 'token',
+					'label'  => __( 'Token', 'wooflow-pagbank' ),
+					'status' => 'ok',
+					/* translators: %s: last 4 characters of the token. */
+					'detail' => sprintf( __( 'presente, termina em %s.', 'wooflow-pagbank' ), substr( $token, -4 ) ),
+				);
+		}
 
 		$http = (int) $ping['http_code'];
 		if ( 404 === $http || 200 === $http ) {

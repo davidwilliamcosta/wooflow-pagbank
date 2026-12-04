@@ -46,6 +46,7 @@ function wooflow_pagbank_clear_scheduled_hook( string $hook ): void {
 
 function wooflow_pagbank_deactivate(): void {
 	wooflow_pagbank_clear_scheduled_hook( WOOFLOW_PAGBANK_PIX_EXPIRY_EVENT );
+	wp_clear_scheduled_hook( 'wooflow_pagbank_connect_refresh' );
 }
 
 register_deactivation_hook( WOOFLOW_PAGBANK_FILE, 'wooflow_pagbank_deactivate' );
@@ -78,6 +79,7 @@ function wooflow_pagbank_init(): void {
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-logger.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-customer.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-api.php';
+	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-connect.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-payment.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-webhook.php';
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-order-instructions.php';
@@ -89,6 +91,7 @@ function wooflow_pagbank_init(): void {
 	require_once WOOFLOW_PAGBANK_PATH . 'includes/class-provider.php';
 	WC_Pagbank_Provider::register();
 
+	WC_Pagbank_Connect::init();
 	WC_Pagbank_Pix_Expiry::init();
 	WC_Pagbank_Order_Instructions::init();
 	WC_Pagbank_Admin_Order::init();

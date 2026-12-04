@@ -10,6 +10,11 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 delete_option( 'woocommerce_dw_pagbank_settings' );
 delete_option( 'woocommerce_dw_pagbank_pix_settings' );
 delete_option( 'woocommerce_dw_pagbank_boleto_settings' );
+delete_option( 'wooflow_pagbank_connect_production' );
+delete_option( 'wooflow_pagbank_connect_sandbox' );
+delete_option( 'wooflow_pagbank_connect_lock_production' );
+delete_option( 'wooflow_pagbank_connect_lock_sandbox' );
+wp_clear_scheduled_hook( 'wooflow_pagbank_connect_refresh' );
 
 global $wpdb;
 

@@ -35,11 +35,13 @@ class WC_Pagbank_Provider {
 			return $providers;
 		}
 
+		$connected = WC_Pagbank_Connect::connected( WC_Pagbank_API::environment() );
+
 		$providers[] = array(
 			'contract' => self::CONTRACT,
 			'id'       => 'pagbank',
 			'label'    => 'PagBank',
-			'methods'  => self::methods(),
+			'methods'  => self::methods( $connected ),
 			'read'     => array( self::class, 'read' ),
 			'save'     => array( self::class, 'save' ),
 			'health'   => array( self::class, 'health' ),
@@ -53,14 +55,48 @@ class WC_Pagbank_Provider {
 					'confirm' => true,
 					'run'     => array( self::class, 'run_public_key' ),
 				),
+				'connect'     => array(
+					'label' => $connected ? __( 'Reconectar conta PagBank', 'wooflow-pagbank' ) : __( 'Conectar conta PagBank', 'wooflow-pagbank' ),
+					'run'   => array( self::class, 'run_connect' ),
+				),
+				'disconnect'  => array(
+					'label'           => __( 'Desconectar', 'wooflow-pagbank' ),
+					'confirm'         => true,
+					'confirm_message' => __( 'Desconectar a conta PagBank desta loja? O cartão, o PIX e o boleto passam a usar o token colado, e a loja não cobra se ele estiver vazio. A autorização no PagBank continua valendo.', 'wooflow-pagbank' ),
+					'run'             => array( self::class, 'run_disconnect' ),
+				),
 			),
 		);
 		return $providers;
 	}
 
 	/** @return array<int,array<string,mixed>> */
-	private static function methods(): array {
+	private static function methods( bool $connected ): array {
 		$token_inherit = array( 'token' => __( 'Cartão', 'wooflow-pagbank' ) );
+
+		$connect_fields = array(
+			array(
+				'key'         => 'connect_status',
+				'type'        => 'readonly',
+				'label'       => __( 'Situação', 'wooflow-pagbank' ),
+				'description' => __( 'Com a conta conectada, cartão, PIX e boleto usam este acesso e o campo Token abaixo é ignorado.', 'wooflow-pagbank' ),
+			),
+			array(
+				'key'         => 'connect',
+				'type'        => 'action',
+				'action'      => 'connect',
+				'label'       => $connected ? __( 'Reconectar', 'wooflow-pagbank' ) : __( 'Conectar', 'wooflow-pagbank' ),
+				'description' => $connected ? __( 'Use só se o acesso venceu ou para trocar a conta PagBank.', 'wooflow-pagbank' ) : '',
+			),
+		);
+		if ( $connected ) {
+			$connect_fields[] = array(
+				'key'    => 'disconnect',
+				'type'   => 'action',
+				'action' => 'disconnect',
+				'label'  => __( 'Desconectar', 'wooflow-pagbank' ),
+			);
+		}
 
 		return array(
 			array(
@@ -68,9 +104,19 @@ class WC_Pagbank_Provider {
 				'label'      => __( 'PagBank — Cartão de crédito', 'wooflow-pagbank' ),
 				'groups'     => array(
 					array(
-						'title'  => __( 'Ambiente e credenciais', 'wooflow-pagbank' ),
+						'title'  => __( 'Ambiente', 'wooflow-pagbank' ),
 						'fields' => array(
 							self::field( 'dw_pagbank', 'environment' ),
+						),
+					),
+					array(
+						'title'       => __( 'Conta PagBank', 'wooflow-pagbank' ),
+						'description' => __( 'Você entra na sua conta PagBank e autoriza o WooFlow a criar, consultar e estornar pagamentos. Conecta o ambiente salvo; para trocar o ambiente, salve antes de conectar.', 'wooflow-pagbank' ),
+						'fields'      => $connect_fields,
+					),
+					array(
+						'title'  => __( 'Credenciais', 'wooflow-pagbank' ),
+						'fields' => array(
 							self::field( 'dw_pagbank', 'token' ),
 							self::field( 'dw_pagbank', 'public_key' ),
 							array(
@@ -220,7 +266,7 @@ class WC_Pagbank_Provider {
 		$out = array();
 		foreach ( $gateway->get_form_fields() as $key => $def ) {
 			$type = $def['type'] ?? 'text';
-			if ( in_array( $type, array( 'title', 'webhook_url', 'diagnostics_button' ), true ) ) {
+			if ( in_array( $type, array( 'title', 'webhook_url', 'diagnostics_button', 'pagbank_connect' ), true ) ) {
 				continue;
 			}
 			$value = $gateway->get_option( $key );
@@ -234,6 +280,8 @@ class WC_Pagbank_Provider {
 		}
 
 		if ( 'dw_pagbank' === $gateway_id ) {
+			$out['connect_status'] = WC_Pagbank_Connect::status_text();
+
 			$token              = WC_Pagbank_API::webhook_token();
 			$out['webhook_url'] = '' !== $token
 				? add_query_arg(
@@ -283,7 +331,7 @@ class WC_Pagbank_Provider {
 				} else {
 					$post[ $prefix . $key ] = wp_slash( '' !== $new ? $new : (string) $saved );
 				}
-			} elseif ( in_array( $type, array( 'webhook_url', 'diagnostics_button' ), true ) ) {
+			} elseif ( in_array( $type, array( 'webhook_url', 'diagnostics_button', 'pagbank_connect' ), true ) ) {
 				continue; // Campo de exibição: nada a gravar.
 			} else {
 				$post[ $prefix . $key ] = wp_slash( is_scalar( $value ) ? (string) $value : (string) $saved );
@@ -308,21 +356,15 @@ class WC_Pagbank_Provider {
 
 	/**
 	 * Estado do método para o painel (e para a Segurança e Saúde): token vazio ou
-	 * ambiente Sandbox. O ambiente é sempre o do Cartão; Pix e boleto usam o
-	 * token do Cartão quando o deles está vazio. Nunca devolve valor de chave.
+	 * ambiente Sandbox. O ambiente é sempre o do Cartão; a conta conectada vale
+	 * para os três métodos. Nunca devolve valor de chave.
 	 *
 	 * @return array{test_mode?:bool,missing_credentials?:bool,message?:string}
 	 */
 	public static function health( string $gateway_id ): array {
 		$main  = get_option( 'woocommerce_dw_pagbank_settings', array() );
 		$main  = is_array( $main ) ? $main : array();
-		$token = trim( (string) ( $main['token'] ?? '' ) );
-
-		if ( 'dw_pagbank' !== $gateway_id ) {
-			$own   = get_option( 'woocommerce_' . $gateway_id . '_settings', array() );
-			$own   = is_array( $own ) ? trim( (string) ( $own['token'] ?? '' ) ) : '';
-			$token = '' !== $own ? $own : $token;
-		}
+		$token = WC_Pagbank_API::token_for( $gateway_id );
 
 		if ( '' === $token ) {
 			return array(
@@ -337,6 +379,51 @@ class WC_Pagbank_Provider {
 			);
 		}
 		return array();
+	}
+
+	/**
+	 * Manda o navegador à autorização do PagBank: `redirect` é o único jeito de uma
+	 * ação do painel abrir uma página externa.
+	 *
+	 * @return array{status:string,checks:array<int,array<string,string>>,redirect?:string}
+	 */
+	public static function run_connect( array $args = array() ): array {
+		$url = WC_Pagbank_Connect::authorize_url();
+		if ( null === $url ) {
+			return array(
+				'checks' => array(
+					array(
+						'id'     => 'connect',
+						'label'  => __( 'Conta PagBank', 'wooflow-pagbank' ),
+						'status' => 'error',
+						'detail' => __( 'a conexão ainda não está disponível neste ambiente. Use o token.', 'wooflow-pagbank' ),
+					),
+				),
+			);
+		}
+		return array(
+			'status'   => 'ok',
+			'checks'   => array(),
+			'redirect' => $url,
+		);
+	}
+
+	/**
+	 * @return array{status:string,checks:array<int,array<string,string>>,reload?:bool}
+	 */
+	public static function run_disconnect( array $args = array() ): array {
+		WC_Pagbank_Connect::forget();
+		return array(
+			'reload' => true,
+			'checks' => array(
+				array(
+					'id'     => 'connect',
+					'label'  => __( 'Conta PagBank', 'wooflow-pagbank' ),
+					'status' => 'ok',
+					'detail' => __( 'desconectada nesta loja. A autorização no PagBank continua valendo.', 'wooflow-pagbank' ),
+				),
+			),
+		);
 	}
 
 	/** @return array{status:string,checks:array<int,array<string,string>>} */
