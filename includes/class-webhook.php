@@ -24,8 +24,15 @@ class WC_Pagbank_Webhook {
 			exit;
 		}
 
-		if ( ! self::signature_is_valid( $raw ) ) {
-			WC_Pagbank_Logger::log( 'webhook rejeitado: assinatura x-payload-signature inválida.', 'warning' );
+		// Formato antigo do PagSeguro, enviado ao mesmo endereço junto com o aviso do pedido.
+		if ( isset( $_POST['notificationCode'] ) ) {
+			status_header( 200 );
+			echo wp_json_encode( array( 'received' => true ) );
+			exit;
+		}
+
+		if ( ! self::is_authentic( $raw ) ) {
+			WC_Pagbank_Logger::log( 'webhook rejeitado: assinatura ausente ou inválida.', 'warning' );
 			status_header( 401 );
 			exit;
 		}
@@ -46,7 +53,9 @@ class WC_Pagbank_Webhook {
 			exit;
 		}
 
-		foreach ( $charges as $charge ) {
+		$retry = false;
+		// Um aviso traz uma cobrança; o limite impede que um corpo forjado vire uma rajada de consultas.
+		foreach ( array_slice( $charges, 0, 10 ) as $charge ) {
 			if ( ! is_array( $charge ) ) {
 				continue;
 			}
@@ -55,21 +64,76 @@ class WC_Pagbank_Webhook {
 				WC_Pagbank_Logger::log( 'webhook sem pedido correspondente.', 'info' );
 				continue;
 			}
-			if ( ! self::charge_belongs_to_order( $order, $charge ) ) {
-				continue;
+			if ( ! self::sync_notified_charge( $order, (string) ( $charge['id'] ?? '' ) ) ) {
+				$retry = true;
 			}
-			self::apply_charge( $order, $charge );
 		}
 
-		status_header( 200 );
-		echo wp_json_encode( array( 'received' => true ) );
+		// Fora do 2xx o PagBank envia de novo.
+		status_header( $retry ? 503 : 200 );
+		echo wp_json_encode( array( 'received' => ! $retry ) );
 		exit;
+	}
+
+	/**
+	 * O aviso só diz qual cobrança mudou: o estado vem sempre da consulta autenticada.
+	 *
+	 * @return bool false quando vale a pena o PagBank enviar o aviso de novo.
+	 */
+	private static function sync_notified_charge( WC_Order $order, string $charge_id ): bool {
+		if ( ! preg_match( '/^CHAR_[A-Za-z0-9\-]+$/', $charge_id ) ) {
+			WC_Pagbank_Logger::log( 'SEGURANÇA webhook sem charge id válido. order=' . $order->get_id(), 'warning' );
+			return true;
+		}
+
+		try {
+			$charge = WC_Pagbank_API::for_order( $order )->lookup_charge( $order, $charge_id );
+		} catch ( Exception $e ) {
+			WC_Pagbank_Logger::log( 'webhook sem confirmação da API. order=' . $order->get_id() . ' ' . $e->getMessage(), 'warning' );
+			return false;
+		}
+
+		if ( (string) ( $charge['id'] ?? '' ) !== $charge_id ) {
+			WC_Pagbank_Logger::log( 'SEGURANÇA a API devolveu outra cobrança. order=' . $order->get_id(), 'warning' );
+			return true;
+		}
+
+		return null !== self::apply_charge( $order, $charge, true );
+	}
+
+	/**
+	 * Aplica o estado de uma cobrança consultada na API, relendo o pedido já com a trava.
+	 *
+	 * @param array<string,mixed> $charge
+	 * @param bool                $notified A cobrança veio de um aviso, e não da que o pedido guarda.
+	 * @return WC_Order|null O pedido como ficou, ou null se outra requisição o segurou.
+	 */
+	public static function apply_charge( WC_Order $order, array $charge, bool $notified = false ): ?WC_Order {
+		$order_id = $order->get_id();
+
+		return WC_Pagbank_Payment::with_order_lock(
+			$order_id,
+			static function () use ( $order, $order_id, $charge, $notified ): WC_Order {
+				// Descarta o que esta requisição leu antes de esperar a trava.
+				if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' ) ) {
+					wp_cache_flush_runtime();
+				} else {
+					clean_post_cache( $order_id );
+				}
+				$fresh = wc_get_order( $order_id );
+				$fresh = $fresh instanceof WC_Order ? $fresh : $order;
+				if ( ! $notified || self::charge_belongs_to_order( $fresh, $charge ) ) {
+					self::update_order( $fresh, $charge );
+				}
+				return $fresh;
+			}
+		);
 	}
 
 	/**
 	 * @param array<string,mixed> $charge
 	 */
-	public static function apply_charge( WC_Order $order, array $charge ): void {
+	private static function update_order( WC_Order $order, array $charge ): void {
 		$status = strtoupper( (string) ( $charge['status'] ?? '' ) );
 		if ( '' === $status ) {
 			return;
@@ -81,6 +145,9 @@ class WC_Pagbank_Webhook {
 			$order->set_transaction_id( sanitize_text_field( $charge_id ) );
 		}
 
+		// Antes do atalho abaixo: no estorno parcial o valor devolvido muda e a cobrança continua PAID.
+		self::sync_refunded_amount( $order, $charge );
+
 		$last = (string) $order->get_meta( '_pagbank_charge_status' );
 		if ( $last === $status && ( 'PAID' !== $status || $order->is_paid() ) ) {
 			$order->save();
@@ -88,7 +155,6 @@ class WC_Pagbank_Webhook {
 		}
 
 		$order->update_meta_data( '_pagbank_charge_status', $status );
-		self::sync_refunded_amount( $order, $charge );
 
 		if ( 'PAID' === $status ) {
 			if ( self::is_underpaid( $order, $charge ) ) {
@@ -198,36 +264,24 @@ class WC_Pagbank_Webhook {
 	}
 
 	/**
-	 * Cobrança nova só entra se a API autenticada confirmar o reference_id do pedido.
+	 * A cobrança guardada no pedido sempre vale. Outra só entra com o reference_id do pedido,
+	 * e só se estiver paga: o vencimento de um Pix antigo não pode cancelar o novo.
 	 *
-	 * @param array<string,mixed> $charge
+	 * @param array<string,mixed> $charge Cobrança devolvida pela API.
 	 */
 	private static function charge_belongs_to_order( WC_Order $order, array $charge ): bool {
 		$incoming = (string) ( $charge['id'] ?? '' );
-		if ( '' === $incoming ) {
-			WC_Pagbank_Logger::log( 'SEGURANÇA webhook sem charge id. order=' . $order->get_id(), 'warning' );
-			return false;
-		}
-
-		$stored = (string) $order->get_meta( '_pagbank_charge_id' );
+		$stored   = (string) $order->get_meta( '_pagbank_charge_id' );
 		if ( '' !== $stored && hash_equals( $stored, $incoming ) ) {
 			return true;
 		}
 
-		try {
-			$remote = WC_Pagbank_API::for_order( $order )->lookup_charge( $order, $incoming );
-		} catch ( Exception $e ) {
-			WC_Pagbank_Logger::log( 'SEGURANÇA webhook não confirmou a cobrança. order=' . $order->get_id() . ' ' . $e->getMessage(), 'warning' );
-			return false;
-		}
-
-		$remote_ref = (string) ( $remote['reference_id'] ?? '' );
-		if ( (string) $order->get_id() !== $remote_ref ) {
+		if ( (string) $order->get_id() !== (string) ( $charge['reference_id'] ?? '' ) ) {
 			WC_Pagbank_Logger::log( 'SEGURANÇA charge de outro pedido. order=' . $order->get_id(), 'warning' );
 			return false;
 		}
 
-		return true;
+		return '' === $stored || 'PAID' === strtoupper( (string) ( $charge['status'] ?? '' ) );
 	}
 
 	private static function is_our_order( WC_Order $order ): bool {
@@ -284,8 +338,43 @@ class WC_Pagbank_Webhook {
 		}
 
 		$order->update_meta_data( '_pagbank_refunded_cents', $refunded );
+		$order->add_order_note(
+			sprintf(
+				/* translators: %s: refunded amount */
+				__( 'PagBank confirmou um estorno de %s.', 'wooflow-pagbank' ),
+				WC_Pagbank_API::format_cents( $order, (int) round( $amount * 100 ) )
+			)
+		);
 	}
 
+	/**
+	 * Quem chegou aqui já apresentou o token secreto da URL. Com a conta conectada pelo
+	 * Connect, o PagBank assina com um token que a loja não recebe: o aviso vale só como
+	 * gatilho da consulta. Com o token colado à mão, a assinatura é exigida.
+	 */
+	private static function is_authentic( string $raw ): bool {
+		if ( WC_Pagbank_Connect::connected( WC_Pagbank_API::environment() ) ) {
+			return true;
+		}
+
+		return self::token_signature_is_valid( $raw ) || self::signature_is_valid( $raw );
+	}
+
+	/** Cabeçalho x-authenticity-token: SHA-256 de "{token da conta}-{corpo}". */
+	private static function token_signature_is_valid( string $raw ): bool {
+		$received = self::header_values( 'x-authenticity-token' );
+		foreach ( WC_Pagbank_API::pasted_tokens() as $token ) {
+			$expected = hash( 'sha256', $token . '-' . $raw );
+			foreach ( $received as $value ) {
+				if ( hash_equals( $expected, strtolower( $value ) ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Modelo novo, cabeçalho x-payload-signature com a chave pública de webhook. */
 	private static function signature_is_valid( string $raw ): bool {
 		$signatures = self::header_values( 'x-payload-signature' );
 		if ( ! $signatures || ! function_exists( 'openssl_verify' ) ) {

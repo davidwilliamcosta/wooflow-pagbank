@@ -57,7 +57,7 @@ class WC_Pagbank_Order_Instructions {
 			return;
 		}
 
-		self::sync_from_api( $order );
+		$order = self::sync_from_api( $order );
 		$dead = in_array( $order->get_status(), array( 'failed', 'cancelled', 'refunded' ), true );
 
 		echo '<section class="woocommerce-order-details wooflow-pagbank-payment-details wooflow-pagbank-payment-details--pix">';
@@ -124,7 +124,7 @@ class WC_Pagbank_Order_Instructions {
 			return;
 		}
 
-		self::sync_from_api( $order );
+		$order = self::sync_from_api( $order );
 
 		echo '<section class="woocommerce-order-details wooflow-pagbank-payment-details wooflow-pagbank-payment-details--card">';
 		echo '<h2>' . esc_html__( 'Pagamento no cartão', 'wooflow-pagbank' ) . '</h2>';
@@ -173,7 +173,7 @@ class WC_Pagbank_Order_Instructions {
 			return;
 		}
 
-		self::sync_from_api( $order );
+		$order = self::sync_from_api( $order );
 		$pdf  = (string) $order->get_meta( '_pagbank_boleto_pdf' );
 		$line = (string) $order->get_meta( '_pagbank_boleto_line' );
 		$due  = (string) $order->get_meta( '_pagbank_boleto_due' );
@@ -270,7 +270,7 @@ class WC_Pagbank_Order_Instructions {
 		}
 
 		if ( ! $order->is_paid() && ! $order->has_status( array( 'failed', 'cancelled', 'refunded' ) ) ) {
-			self::sync_from_api( $order );
+			$order = self::sync_from_api( $order );
 		}
 
 		wp_send_json_success(
@@ -281,21 +281,23 @@ class WC_Pagbank_Order_Instructions {
 		);
 	}
 
-	private static function sync_from_api( WC_Order $order ): void {
+	private static function sync_from_api( WC_Order $order ): WC_Order {
 		if ( $order->is_paid() ) {
-			return;
+			return $order;
 		}
 		$charge_id = (string) $order->get_meta( '_pagbank_charge_id' );
 		if ( '' === $charge_id ) {
-			return;
+			return $order;
 		}
 
 		try {
 			$charge = WC_Pagbank_API::for_order( $order )->lookup_charge( $order );
-			WC_Pagbank_Webhook::apply_charge( $order, $charge );
+			return WC_Pagbank_Webhook::apply_charge( $order, $charge ) ?? $order;
 		} catch ( Exception $e ) {
 			WC_Pagbank_Logger::log( 'consulta do pedido ' . $order->get_id() . ' falhou.', 'warning' );
 		}
+
+		return $order;
 	}
 
 	private static function can_view( WC_Order $order ): bool {

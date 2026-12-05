@@ -4,6 +4,49 @@ defined( 'ABSPATH' ) || exit;
 class WC_Pagbank_Payment {
 
 	/**
+	 * Uma requisição por vez mexe no pagamento de um pedido: o aviso do PagBank chega
+	 * enquanto o checkout, a página de obrigado ou o estorno ainda estão trabalhando nele.
+	 *
+	 * @return mixed O retorno de $callback, ou null se outra requisição segurou o pedido
+	 *               durante toda a espera. Por isso $callback nunca devolve null.
+	 */
+	public static function with_order_lock( int $order_id, callable $callback ) {
+		global $wpdb;
+
+		$name   = 'dw_pbk_' . substr( md5( DB_NAME . $wpdb->prefix ), 0, 12 ) . '_' . $order_id;
+		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $name, 10 ) );
+		if ( '0' === (string) $locked ) {
+			WC_Pagbank_Logger::log( 'pedido ' . $order_id . ' ocupado por outra requisição.', 'info' );
+			return null;
+		}
+
+		try {
+			return $callback();
+		} finally {
+			// Banco sem GET_LOCK devolve null: segue sem trava, como antes.
+			if ( '1' === (string) $locked ) {
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
+			}
+		}
+	}
+
+	/**
+	 * Checkout de um pedido, com o aviso do PagBank esperando a gravação terminar.
+	 *
+	 * @param callable():array<string,string> $pay
+	 * @return array<string,string>
+	 */
+	public static function checkout( int $order_id, callable $pay ): array {
+		$result = self::with_order_lock( $order_id, $pay );
+		if ( null !== $result ) {
+			return $result;
+		}
+
+		wc_add_notice( __( 'O pagamento deste pedido já está sendo processado. Aguarde um instante.', 'wooflow-pagbank' ), 'error' );
+		return array( 'result' => 'fail' );
+	}
+
+	/**
 	 * @param array<string,mixed> $result
 	 */
 	public static function remember( WC_Order $order, array $result, string $method ): void {

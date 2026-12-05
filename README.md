@@ -44,7 +44,12 @@ Gerar um token novo invalida o anterior. Quem ainda usa o token antigo deixa de 
 6. Salve. O plugin gera o token do webhook e mostra a URL.
 7. Ative os métodos que a loja vai oferecer.
 
-Com o site em HTTPS, cada pedido envia `notification_urls` apontando para `/?wc-api=dw_pagbank_webhook&token=...`. O plugin só aceita a notificação se o token bater e a assinatura `x-payload-signature` for válida com a chave pública de webhook do PagBank.
+Com o site em HTTPS, cada pedido envia `notification_urls` apontando para `/?wc-api=dw_pagbank_webhook&token=...`. O plugin só aceita a notificação se o token da URL bater.
+
+- **Token colado à mão:** a assinatura também é exigida, em `x-authenticity-token` (SHA-256 de `token-corpo`) ou em `x-payload-signature` (chave pública de webhook).
+- **Conta conectada pelo Connect:** o PagBank assina com um token que a loja não recebe, então a assinatura não é conferida. Trate a URL do webhook como segredo.
+
+Nos dois casos o corpo do aviso só indica a cobrança: o status aplicado ao pedido vem sempre de uma consulta à API do PagBank. Se a consulta falhar, o plugin responde 503 para o PagBank enviar de novo.
 
 ## O que o comprador vê
 

@@ -87,6 +87,13 @@ class WC_Pagbank_Gateway_Pix extends WC_Payment_Gateway {
 	}
 
 	public function process_payment( $order_id ): array {
+		return WC_Pagbank_Payment::checkout( (int) $order_id, fn() => $this->pay( (int) $order_id ) );
+	}
+
+	/**
+	 * @return array<string,string>
+	 */
+	private function pay( int $order_id ): array {
 		$order = wc_get_order( $order_id );
 		if ( ! $order ) {
 			wc_add_notice( __( 'Pedido não encontrado.', 'wooflow-pagbank' ), 'error' );

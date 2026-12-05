@@ -80,14 +80,24 @@ class WC_Pagbank_API {
 	}
 
 	public static function account_token(): string {
+		return self::pasted_tokens()[0] ?? '';
+	}
+
+	/**
+	 * Tokens colados à mão nos métodos, sem repetição.
+	 *
+	 * @return array<int,string>
+	 */
+	public static function pasted_tokens(): array {
+		$tokens = array();
 		foreach ( array( 'dw_pagbank', 'dw_pagbank_pix', 'dw_pagbank_boleto' ) as $gateway_id ) {
 			$settings = get_option( 'woocommerce_' . $gateway_id . '_settings', array() );
 			$token    = is_array( $settings ) ? trim( (string) ( $settings['token'] ?? '' ) ) : '';
 			if ( '' !== $token ) {
-				return $token;
+				$tokens[] = $token;
 			}
 		}
-		return '';
+		return array_values( array_unique( $tokens ) );
 	}
 
 	public static function environment(): string {
@@ -504,6 +514,16 @@ class WC_Pagbank_API {
 	 * @return true|WP_Error
 	 */
 	public static function refund_order( WC_Order $order, $amount ) {
+		// O aviso do estorno chega antes de o valor devolvido ser gravado: sem a trava,
+		// o WooCommerce registraria o mesmo estorno duas vezes.
+		$result = WC_Pagbank_Payment::with_order_lock( $order->get_id(), static fn() => self::send_refund( $order, $amount ) );
+		return $result ?? new WP_Error( 'pagbank_refund', __( 'Este pedido está sendo atualizado pelo PagBank. Tente o estorno de novo em instantes.', 'wooflow-pagbank' ) );
+	}
+
+	/**
+	 * @return true|WP_Error
+	 */
+	private static function send_refund( WC_Order $order, $amount ) {
 		$charge_id = (string) $order->get_meta( '_pagbank_charge_id' );
 		$cents     = self::to_cents( $amount );
 		if ( '' === $charge_id || $cents < 1 ) {
@@ -536,8 +556,21 @@ class WC_Pagbank_API {
 
 		$already = (int) $order->get_meta( '_pagbank_refunded_cents' );
 		$order->update_meta_data( '_pagbank_refunded_cents', $already + $cents );
+		$order->add_order_note(
+			sprintf(
+				/* translators: %s: refunded amount */
+				__( 'Estorno de %s enviado ao PagBank.', 'wooflow-pagbank' ),
+				self::format_cents( $order, $cents )
+			)
+		);
 		$order->save();
 		return true;
+	}
+
+	/** Valor em texto puro, na moeda do pedido, para notas. */
+	public static function format_cents( WC_Order $order, int $cents ): string {
+		$price = wc_price( $cents / 100, array( 'currency' => $order->get_currency() ) );
+		return html_entity_decode( wp_strip_all_tags( $price ), ENT_QUOTES, 'UTF-8' );
 	}
 
 	public static function sanitize_soft_descriptor( string $value ): string {
