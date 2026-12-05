@@ -62,3 +62,5 @@ Cartão aprovado na hora conclui o pedido. PIX e boleto ficam aguardando até o 
 ## Estorno
 
 O estorno do WooCommerce chama `POST /charges/{id}/cancel` com o valor em centavos. O detalhe de uma falha fica no log `wooflow-pagbank`, em **WooCommerce → Status → Logs**.
+
+Um estorno feito no painel do PagBank, total ou parcial, chega pelo webhook e vira reembolso no pedido. Todo estorno grava uma nota com o valor.
